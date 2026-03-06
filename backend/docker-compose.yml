@@ -1,0 +1,87 @@
+version: '3.8'
+
+services:
+  # Redis Cache (local MySQL will be used)
+  redis:
+    image: redis:7-alpine
+    container_name: vaigai_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - vaigai_network
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # FastAPI Backend
+  backend:
+    build: .
+    container_name: vaigai_backend
+    environment:
+      DATABASE_URL: mysql+pymysql://root:root@host.docker.internal:3306/vaigai_sense
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      SECRET_KEY: ${SECRET_KEY:-your-secret-key-change-in-production}
+      WEATHER_API_KEY: ${WEATHER_API_KEY}
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./app:/app/app
+      - ./models:/app/models
+    networks:
+      - vaigai_network
+    command: >
+      sh -c "
+        python setup.py &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      "
+
+  # Celery Worker
+  celery_worker:
+    build: .
+    container_name: vaigai_celery_worker
+    environment:
+      DATABASE_URL: mysql+pymysql://root:root@host.docker.internal:3306/vaigai_sense
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    depends_on:
+      - redis
+      - backend
+    volumes:
+      - ./app:/app/app
+    networks:
+      - vaigai_network
+    command: celery -A app.workers.tasks worker --loglevel=info
+
+  # Celery Beat (Scheduler)
+  celery_beat:
+    build: .
+    container_name: vaigai_celery_beat
+    environment:
+      DATABASE_URL: mysql+pymysql://root:root@host.docker.internal:3306/vaigai_sense
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    depends_on:
+      - redis
+      - backend
+    volumes:
+      - ./app:/app/app
+    networks:
+      - vaigai_network
+    command: celery -A app.workers.tasks beat --loglevel=info
+
+volumes:
+  redis_data:
+
+
+networks:
+  vaigai_network:
+    driver: bridge
